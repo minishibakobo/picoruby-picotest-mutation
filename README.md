@@ -39,7 +39,7 @@ picoruby-prism reads its Ruby files from the prism gem of the same version:
 (cd vendor && gem fetch prism -v 2.1.0 --platform ruby && gem unpack prism-2.1.0.gem)
 ```
 
-`run_mutations` uses the commands `timeout` (GNU coreutils), `env`, `mktemp`, `mkdir` and `rm`.
+`run_mutations` uses the commands `timeout` (coreutils of GNU or uutils), `env`, `mktemp`, `mkdir`, `rm` and `pkill`.
 
 ## Usage
 

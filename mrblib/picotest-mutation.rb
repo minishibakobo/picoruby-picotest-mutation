@@ -11,6 +11,8 @@ module Picotest
     TIMED_OUT = 124
     KILLED = 137
     OUTPUT_KEPT = 1_000_000
+    # seconds after its time limit until this gem ends a test by itself. `timeout -k 1` needs 1.
+    KILL_WAIT = 3
 
     # Runs every test class once for each mutant of source_path, which is one of load_files.
     # Returns { detected: [...], timed_out: [...], survived: [...] } with the mutants as they were given.
@@ -73,7 +75,10 @@ module Picotest
           running << mutation_start(test, source_path) unless noticed[test[:number]] == :detected
         end
         next if running.empty?
-        io = IO.select(running.map { |job| job[:io] })[0][0]
+        ready = IO.select(running.map { |job| job[:io] }, nil, nil, 1)
+        running.each { |job| mutation_kill(job) if @mutation_timeout + KILL_WAIT < Time.now.to_f - job[:started] }
+        next if ready.nil?
+        io = ready[0][0]
         job = running.find { |candidate| candidate[:io] == io }
         begin
           job[:output] << io.sysread(4096)
@@ -89,8 +94,17 @@ module Picotest
         end
       end
     ensure
-      # every VM ends by itself when its time is over
-      running.each { |job| job[:io].close } if running
+      running&.each do |job|
+        mutation_kill(job)
+        job[:io].close
+      end
+    end
+
+    # The KILL of the `timeout` of uutils reaches its child only. A VM below that one stays, and holds the output open.
+    # Every process of a job has the directory of the job in its arguments; the brackets keep this command out of the match.
+    def mutation_kill(job)
+      job[:killed] = true
+      mutation_shell("pkill -KILL -f '[#{job[:dir][0]}]#{job[:dir][1..]}/'")
     end
 
     # Writes the script of one test class with the changed source in it, into a directory of its own
@@ -106,7 +120,7 @@ module Picotest
         end
         script = parallel_script(Object.const_get(test[:class_name]), test[:entry])
         @ruby_path = "env TMPDIR='#{dir}/tmp' timeout -k 1 #{@mutation_timeout} #{ruby_path}"
-        parallel_start(test.merge(name: test[:class_name], file: script, started: Time.now.to_f))
+        parallel_start(test.merge(dir: dir, name: test[:class_name], file: script, started: Time.now.to_f))
       end
     ensure
       @load_files = load_files
@@ -123,7 +137,7 @@ module Picotest
     end
 
     def mutation_verdict(job)
-      return :timed_out if job[:status] == TIMED_OUT
+      return :timed_out if job[:status] == TIMED_OUT || job[:killed]
       return :timed_out if job[:status] == KILLED && @mutation_timeout <= job[:seconds]
       json = job[:output].split(SEPARATOR).last
       return :detected if job[:status] != 0 || json.nil?
