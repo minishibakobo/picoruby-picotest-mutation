@@ -1,28 +1,31 @@
-# For picorake on the VM of host.rb
-require "picotest"
-require "picotest-parallel"
-require "picotest-mutation"
-
-# the VM that runs each test class
-ENV["RUBY"] ||= "picoruby"
-# the prism gem that the build of PicoRuby puts beside bin/
-$LOAD_PATH.concat Dir["#{RbConfig::CONFIG["prefix"]}/lib/picoruby/gems/gems/prism-*/lib"]
-
+# For picorake on the VM of host.rb. CRuby's rake can read this file, but it has no picotest to run the tasks with.
 SOURCE = "heater.rb"
 JOBS = (ENV["JOBS"] || 4).to_i
+
+# in a method, so that CRuby's rake can read a Rakefile that has its tasks too
+def runner
+  require "picotest"
+  require "picotest-parallel"
+  require "picotest-mutation"
+  # the VM that runs each test class
+  ENV["RUBY"] ||= "picoruby"
+  # the prism gem that the build of PicoRuby puts beside bin/
+  $LOAD_PATH.concat Dir["#{RbConfig::CONFIG["prefix"]}/lib/picoruby/gems/gems/prism-*/lib"]
+  Picotest::Runner.new("test", load_files: [SOURCE])
+end
 
 task default: :test
 
 desc "Run the tests"
 task :test do
-  errors = Picotest::Runner.new("test", load_files: [SOURCE]).run_parallel(jobs: JOBS)
+  errors = runner.run_parallel(jobs: JOBS)
   abort "#{errors} errors" if 0 < errors
 end
 
 desc "Run the tests on each changed source"
 task :mutation do
+  tests = runner
   mutants = Picotest::Mutants.find(File.read(SOURCE))
-  runner = Picotest::Runner.new("test", load_files: [SOURCE])
-  result = runner.run_mutations(SOURCE, mutants, jobs: JOBS, timeout: (ENV["TIMEOUT"] || 5).to_f)
+  result = tests.run_mutations(SOURCE, mutants, jobs: JOBS, timeout: (ENV["TIMEOUT"] || 5).to_f)
   abort "#{result[:survived].size} mutants survived" unless result[:survived].empty?
 end

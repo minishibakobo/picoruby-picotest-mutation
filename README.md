@@ -23,7 +23,7 @@ picoruby-picotest-mutation is an mrbgem. Add it to the build config of the PicoR
 
 ```ruby
 conf.gem github: "minishibakobo/picoruby-picotest-parallel", checksum_hash: "e97d993c6eeddac7a331f94a6a1be81803bca3a1"
-conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "73fb65b0b7fff1521568ccfe88e0c9b8e47c164c"
+conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "d9edea32c4ccf15d5631fce6557f535459bc52d1"
 ```
 
 Both lines are needed, and nothing else on top of `build_config/default.rb` of PicoRuby 4.1.0. `example/host.rb` is such a config.
@@ -36,42 +36,60 @@ A build config that does not start from `default.rb` needs those too. picoruby-p
 
 ## Usage
 
-Write it as a task in the `Rakefile`. [picorake](https://github.com/minishibakobo/picorake) runs the `Rakefile` on PicoRuby,
-so the task calls this gem directly. `example/Rakefile`:
+Write it as a task in the `Rakefile`, and run it with [picorake](https://github.com/minishibakobo/picorake), the rake of PicoRuby.
+The task calls this gem directly, in the VM that has it. `example/Rakefile`:
 
 ```ruby
-# For picorake on the VM of host.rb
-require "picotest"
-require "picotest-parallel"
-require "picotest-mutation"
-
-# the VM that runs each test class
-ENV["RUBY"] ||= "picoruby"
-# the prism gem that the build of PicoRuby puts beside bin/
-$LOAD_PATH.concat Dir["#{RbConfig::CONFIG["prefix"]}/lib/picoruby/gems/gems/prism-*/lib"]
-
+# For picorake on the VM of host.rb. CRuby's rake can read this file, but it has no picotest to run the tasks with.
 SOURCE = "heater.rb"
 JOBS = (ENV["JOBS"] || 4).to_i
+
+# in a method, so that CRuby's rake can read a Rakefile that has its tasks too
+def runner
+  require "picotest"
+  require "picotest-parallel"
+  require "picotest-mutation"
+  # the VM that runs each test class
+  ENV["RUBY"] ||= "picoruby"
+  # the prism gem that the build of PicoRuby puts beside bin/
+  $LOAD_PATH.concat Dir["#{RbConfig::CONFIG["prefix"]}/lib/picoruby/gems/gems/prism-*/lib"]
+  Picotest::Runner.new("test", load_files: [SOURCE])
+end
 
 task default: :test
 
 desc "Run the tests"
 task :test do
-  errors = Picotest::Runner.new("test", load_files: [SOURCE]).run_parallel(jobs: JOBS)
+  errors = runner.run_parallel(jobs: JOBS)
   abort "#{errors} errors" if 0 < errors
 end
 
 desc "Run the tests on each changed source"
 task :mutation do
+  tests = runner
   mutants = Picotest::Mutants.find(File.read(SOURCE))
-  runner = Picotest::Runner.new("test", load_files: [SOURCE])
-  result = runner.run_mutations(SOURCE, mutants, jobs: JOBS, timeout: (ENV["TIMEOUT"] || 5).to_f)
+  result = tests.run_mutations(SOURCE, mutants, jobs: JOBS, timeout: (ENV["TIMEOUT"] || 5).to_f)
   abort "#{result[:survived].size} mutants survived" unless result[:survived].empty?
 end
 ```
 
-To run the example, build the VM and get picorake, from the root of this repository. The build takes some minutes, and
-needs a CRuby, a C compiler and OpenSSL.
+### Which rake
+
+A project with PicoRuby tends to have both: `rake` of CRuby, and `picorake`. In this repository:
+
+| Task | `rake` (CRuby) | `picorake` (PicoRuby) |
+|---|---|---|
+| Build the VM: `Rakefile` of PicoRuby | yes | no |
+| `test` and `mutation`: `example/Rakefile` | no, it has no picotest | yes |
+| `lint` and `test` of this gem: `Rakefile` at the root | yes | yes, as `pico rake` |
+
+One `Rakefile` can have the tasks of both. Then `require` picotest inside the task, as above: at the top of the file,
+it would stop `rake` for every other task too.
+
+### Run the example
+
+Build the VM with CRuby's `rake`, and get picorake, from the root of this repository. The build takes some minutes, and
+needs a C compiler and OpenSSL too.
 
 ```sh
 mkdir -p vendor
@@ -80,6 +98,8 @@ MRUBY_CONFIG=$PWD/example/host.rb rake -C vendor/picoruby-4.1.0
 git clone -q https://github.com/minishibakobo/picorake vendor/picorake
 git -C vendor/picorake checkout -q f8a142b
 ```
+
+The tasks of the example run with `picorake`:
 
 ```sh
 export PATH=$PWD/vendor/picoruby-4.1.0/build/host/bin:$PWD/vendor/picorake/exe:$PATH
@@ -99,6 +119,8 @@ Mutants: 10, detected: 7, timed out: 1, survived: 2
 The task exits with 1 while a mutant survives. The first survivor says that no test asks about a temperature that is exactly the limit.
 `picorake test` runs the same tests once, on the unchanged source.
 
+### What to know
+
 - `jobs` is required, and is a positive Integer.
 - The source must be one of `load_files`: picotest embeds those in the script of each test class.
 - `run_mutations` returns `{ detected: [...], timed_out: [...], survived: [...] }`. A mutant is
@@ -115,7 +137,7 @@ The task exits with 1 while a mutant survives. The first survivor says that no t
 - The processes share the files, the network and everything else of the machine. See [Isolation](#isolation).
 - `run_mutations` and `find` run on CRuby too, with the `mrblib` directories of the gems and the prism gem on the load path.
 
-What `find` changes:
+### What `find` changes
 
 | In the source | Changed to |
 |---|---|
@@ -128,7 +150,7 @@ What `find` changes:
 | the condition of `if`, `elsif`, `unless` or `? :` | `!(condition)` |
 | each statement of a method | `nil` |
 
-The last row leaves out a method whose body has a `rescue` or an `ensure` of its own. A change that does not parse is left out.
+The last row takes the statements of the method's own `rescue`, `else` and `ensure` too. A change that does not parse is left out.
 `find` raises `ArgumentError` when the source itself does not parse.
 
 ## Isolation
@@ -177,7 +199,7 @@ The commands from here on run in `example`, with the `PATH` from above. `picorak
 
 ### 32-bit ARM
 
-`example/arm.rb` builds a 32-bit ARM VM, which `qemu-arm` runs (Linux only). On Ubuntu:
+`example/arm.rb` builds a 32-bit ARM VM, which `qemu-arm` runs (Linux only). The build is for CRuby's `rake`. On Ubuntu:
 
 ```sh
 apt-get update -qq
@@ -207,7 +229,7 @@ looks for a marker in the log, such as `lib/qemu_gate.rb` of stackchan-picoruby,
 
 `tools/esp32/qemu_vm` of [R2P2-dev-harness](https://github.com/minishibakobo/R2P2-dev-harness) puts the script into the
 flash image, boots, and gives back the output and the exit status of the script. It fits as it is. Its firmware has no
-picotest, so picotest goes in through two more variables (Linux x86_64):
+picotest, so picotest goes in through two more variables (Linux x86_64). The setup is for CRuby's `rake`:
 
 ```sh
 git clone -q https://github.com/minishibakobo/R2P2-dev-harness ../vendor/R2P2-dev-harness
@@ -237,10 +259,12 @@ They need `pico` on `PATH`, and PicoRuby 4.1.0 installed as its README says. `pi
 
 ```sh
 bundle install
-rake lint test
+bundle exec rake lint test
 ```
 
-GitHub Actions runs the same on each pull request and each push to `main` (`.github/workflows/test.yml`).
+That is CRuby's rake. `pico rake lint test` runs the same `Rakefile` with picorake.
+
+GitHub Actions runs `rake lint test` on each pull request and each push to `main` (`.github/workflows/test.yml`).
 
 ## License
 
