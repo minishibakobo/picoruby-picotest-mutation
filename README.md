@@ -22,11 +22,12 @@ so this gem has no code for one. See [Environments](#environments).
 picoruby-picotest-mutation is an mrbgem. Add it to the build config of the PicoRuby on your development machine:
 
 ```ruby
-conf.gem github: "minishibakobo/picoruby-picotest-parallel", checksum_hash: "e97d993c6eeddac7a331f94a6a1be81803bca3a1"
-conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "d9edea32c4ccf15d5631fce6557f535459bc52d1"
+conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "14a86b6d53f2d7d24cab73ff366e9ff56c0aa984"
 ```
 
-Both lines are needed, and nothing else on top of `build_config/default.rb` of PicoRuby 4.1.0. `example/host.rb` is such a config.
+This line is all, on top of `build_config/default.rb` of PicoRuby 4.1.0. `example/host.rb` is such a config.
+It brings picoruby-picotest-parallel, at the commit in `mrbgem.rake`. A line of your own for that gem wins.
+Without `checksum_hash`, the build takes the newest commit when it first clones the gem, and stays there until `build/repos` is deleted.
 The firmware of a board does not need this gem.
 
 The rest that this gem needs is in that build: picoruby-picotest, picoruby-prism, and the prism gem in `build/host/lib/picoruby/gems`.
