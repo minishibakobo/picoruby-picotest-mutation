@@ -22,7 +22,7 @@ so this gem has no code for one. See [Environments](#environments).
 picoruby-picotest-mutation is an mrbgem. Add it to the build config of the PicoRuby on your development machine:
 
 ```ruby
-conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "14a86b6d53f2d7d24cab73ff366e9ff56c0aa984"
+conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "97be5835e9fe7d3d3b053648b18de79c3dff898f"
 ```
 
 This line is all, on top of `build_config/default.rb` of PicoRuby 4.1.0. `example/host.rb` is such a config.
