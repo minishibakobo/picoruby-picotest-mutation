@@ -95,14 +95,26 @@ module MutationScenarios
     assert_true(output.include?("Mutants: 1, detected: 0, timed out: 1, survived: 0"))
   end
 
-  def test_a_mutant_that_prints_without_end_runs_out_of_time_and_does_not_hold_up_the_others
+  def test_a_mutant_that_prints_without_end_runs_out_of_time
     source = "class Counter\n  def print_all(n)\n    while 0 < n\n      puts 'x' * 1000\n      n = n - 1\n    end\n    n\n  end\nend\n"
     write("source.rb", source)
-    write_test("Print", "def test_print\n    assert_equal(0, Counter.new.print_all(3000))\n  end\n")
-    quiet = %w[1001 1002 1003].map { |after| mutant("1000", after, source: source) }
-    output = run_mutations([mutant("-", "+", source: source)] + quiet, jobs: 4, timeout: 3)
+    write_test("Print", "def test_print\n    assert_equal(0, Counter.new.print_all(3))\n  end\n")
+    output = run_mutations([mutant("-", "+", source: source)], timeout: 1)
 
-    assert_true(output.include?("Mutants: 4, detected: 0, timed out: 1, survived: 3"))
+    assert_true(output.include?("Mutants: 1, detected: 0, timed out: 1, survived: 0"))
+  end
+
+  # Six mutants print until the last one has printed 20 MB. One printer alone leaves gaps on a busy machine, and a runner
+  # that reads only the first VM with output gets to the last one through them.
+  def test_mutants_that_keep_printing_do_not_hold_up_another
+    source = "class Talk\n  def talk(dir)\n    n = 1\n    return true if n == 1\n    text = 'x' * 1000000\n" \
+             "    if n < 8\n      print text until File.exist?(dir + '/done')\n    else\n      20.times { print text }\n" \
+             "      File.open(dir + '/done', 'w') { |f| f.print 'x' }\n    end\n    true\n  end\nend\n"
+    write("source.rb", source)
+    write_test("Talk", "def test_talk\n    assert_true(Talk.new.talk('#{@dir}'))\n  end\n")
+    output = run_mutations((2..8).map { |n| mutant("1", n.to_s, source: source) }, jobs: 7, timeout: 10)
+
+    assert_true(output.include?("Mutants: 7, detected: 0, timed out: 0, survived: 7"))
   end
 
   def test_a_mutant_that_breaks_the_script_is_detected
