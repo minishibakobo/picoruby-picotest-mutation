@@ -14,92 +14,90 @@ Each test class runs on each changed source in a VM process of its own, up to `j
 time, over [picoruby-picotest-parallel](https://github.com/minishibakobo/picoruby-picotest-parallel). Each process
 has a time limit and a temporary directory of its own.
 
-What starts the VM is one command, the environment variable `RUBY` of picotest. An emulator or a sandbox
-goes there, so this gem has no code for them. See [Environments](#environments).
+What starts the VM is one command, the environment variable `RUBY` of picotest. An emulator goes there,
+so this gem has no code for one. See [Environments](#environments).
 
 ## Installation
 
-### In your build config
-
-Add these lines to the build config of a host VM of PicoRuby 4.1.0 (tried on Linux):
+picoruby-picotest-mutation is an mrbgem. Add it to the build config of the PicoRuby on your development machine:
 
 ```ruby
-# before any gem. build_config/default.rb of PicoRuby has this line already
-conf.cc.defines << "MRC_PRISM_SERIALIZATION"
-
 conf.gem github: "minishibakobo/picoruby-picotest-parallel", checksum_hash: "e97d993c6eeddac7a331f94a6a1be81803bca3a1"
 conf.gem github: "minishibakobo/picoruby-picotest-mutation", checksum_hash: "73fb65b0b7fff1521568ccfe88e0c9b8e47c164c"
 ```
 
-- `checksum_hash` is the 40 digits of a commit. For a newer version, put a newer commit there.
-- picoruby-picotest-parallel needs a line of its own: without it the build stops with `mgem not found`.
-  picoruby-picotest and picoruby-prism are part of PicoRuby and come in by themselves.
-- Without the define, the build does not link: `pm_serialize_parse` is an undefined reference.
-- The Ruby files of the prism gem use more gems, such as picoruby-strscan and mruby-struct. `build_config/default.rb` has them.
-  For a smaller VM, take the list in `example/host.rb`.
+Both lines are needed, and nothing else on top of `build_config/default.rb` of PicoRuby 4.1.0. `example/host.rb` is such a config.
+The firmware of a board does not need this gem.
 
-The VM also needs the [Ruby files of the prism gem](#the-ruby-files-of-prism) when it runs `Picotest::Mutants.find`.
-
-### The VM of the examples
-
-These commands build the host VM with this gem in it (`example/host.rb`), from the root of this repository.
-They need a CRuby, a C compiler and OpenSSL.
-
-```sh
-git clone -q --depth 1 --branch 4.1.0 https://github.com/picoruby/picoruby vendor/picoruby
-git -C vendor/picoruby submodule --quiet update --init --depth 1 \
-  mrbgems/mruby-compiler mrbgems/mruby-bin-mrbc mrbgems/picoruby-machine/lib/estalloc \
-  mrbgems/picoruby-mruby/lib/mruby mrbgems/picoruby-mrubyc/lib/mrubyc \
-  mrbgems/picoruby-littlefs/lib/littlefs mrbgems/picoruby-regexp_light/lib/regex_light
-MRUBY_CONFIG=$PWD/example/host.rb rake -C vendor/picoruby all
-```
-
-### The Ruby files of prism
-
-picoruby-prism reads its Ruby files from the prism gem of the same version. `-I` puts them on the load path (see [Usage](#usage)):
-
-```sh
-(cd vendor && gem fetch prism -v 2.1.0 --platform ruby && gem unpack prism-2.1.0.gem)
-```
+The rest that this gem needs is in that build: picoruby-picotest, picoruby-prism, and the prism gem in `build/host/lib/picoruby/gems`.
+A build config that does not start from `default.rb` needs those too. picoruby-prism's README says how.
 
 `run_mutations` uses the commands `timeout` (coreutils of GNU or uutils), `env`, `mktemp`, `mkdir`, `rm` and `pkill`.
 
-### On CRuby
-
-Both parts run on CRuby too. Put the `mrblib` directories of picoruby-picotest, picoruby-picotest-parallel and this gem
-on the load path. `Picotest::Mutants.find` needs the prism gem.
-
 ## Usage
 
-`example/run_mutations.rb`:
+Write it as a task in the `Rakefile`. [picorake](https://github.com/minishibakobo/picorake) runs the `Rakefile` on PicoRuby,
+so the task calls this gem directly. `example/Rakefile`:
 
 ```ruby
+# For picorake on the VM of host.rb
 require "picotest"
 require "picotest-parallel"
 require "picotest-mutation"
 
-source = "example/heater.rb"
-mutants = Picotest::Mutants.find(File.read(source))
-runner = Picotest::Runner.new("example/test", load_files: [source])
-result = runner.run_mutations(source, mutants, jobs: (ENV["JOBS"] || 4).to_i, timeout: (ENV["TIMEOUT"] || 5).to_f)
-exit result[:survived].empty? ? 0 : 1
+# the VM that runs each test class
+ENV["RUBY"] ||= "picoruby"
+# the prism gem that the build of PicoRuby puts beside bin/
+$LOAD_PATH.concat Dir["#{RbConfig::CONFIG["prefix"]}/lib/picoruby/gems/gems/prism-*/lib"]
+
+SOURCE = "heater.rb"
+JOBS = (ENV["JOBS"] || 4).to_i
+
+task default: :test
+
+desc "Run the tests"
+task :test do
+  errors = Picotest::Runner.new("test", load_files: [SOURCE]).run_parallel(jobs: JOBS)
+  abort "#{errors} errors" if 0 < errors
+end
+
+desc "Run the tests on each changed source"
+task :mutation do
+  mutants = Picotest::Mutants.find(File.read(SOURCE))
+  runner = Picotest::Runner.new("test", load_files: [SOURCE])
+  result = runner.run_mutations(SOURCE, mutants, jobs: JOBS, timeout: (ENV["TIMEOUT"] || 5).to_f)
+  abort "#{result[:survived].size} mutants survived" unless result[:survived].empty?
+end
+```
+
+To run the example, build the VM and get picorake, from the root of this repository. The build takes some minutes, and
+needs a CRuby, a C compiler and OpenSSL.
+
+```sh
+mkdir -p vendor
+curl -fsSL https://github.com/picoruby/picoruby/releases/download/4.1.0/picoruby-4.1.0.tar.gz | tar xz -C vendor
+MRUBY_CONFIG=$PWD/example/host.rb rake -C vendor/picoruby-4.1.0
+git clone -q https://github.com/minishibakobo/picorake vendor/picorake
+git -C vendor/picorake checkout -q f8a142b
 ```
 
 ```sh
-host=$PWD/vendor/picoruby/build/mutation-host/bin/picoruby
-prism=$PWD/vendor/prism-2.1.0/lib
-RUBY=$host $host -I $prism example/run_mutations.rb
+export PATH=$PWD/vendor/picoruby-4.1.0/build/host/bin:$PWD/vendor/picorake/exe:$PATH
+cd example
+picorake mutation
 ```
 
 ```
 Running tests in /path/to/picoruby-picotest-mutation/example/test
-Timed out: example/heater.rb:14: - -> +
-Survived: example/heater.rb:7: >= -> >
-Survived: example/heater.rb:14: 5 -> 6
+Timed out: heater.rb:14: - -> +
+Survived: heater.rb:7: >= -> >
+Survived: heater.rb:14: 5 -> 6
 Mutants: 10, detected: 7, timed out: 1, survived: 2
+2 mutants survived
 ```
 
-The script exits with 1 while a mutant survives. The first survivor says that no test asks about a temperature that is exactly the limit.
+The task exits with 1 while a mutant survives. The first survivor says that no test asks about a temperature that is exactly the limit.
+`picorake test` runs the same tests once, on the unchanged source.
 
 - `jobs` is required, and is a positive Integer.
 - The source must be one of `load_files`: picotest embeds those in the script of each test class.
@@ -114,7 +112,8 @@ The script exits with 1 while a mutant survives. The first survivor says that no
   raises: every mutant would look detected.
 - The temporary directory of a process is in its `TMPDIR`. All of them are deleted at the end.
   They are made in the `tmpdir:` of `Picotest::Runner.new`.
-- The processes still share the working directory, the network and everything else of the machine.
+- The processes share the files, the network and everything else of the machine. See [Isolation](#isolation).
+- `run_mutations` and `find` run on CRuby too, with the `mrblib` directories of the gems and the prism gem on the load path.
 
 What `find` changes:
 
@@ -131,6 +130,27 @@ What `find` changes:
 
 The last row leaves out a method whose body has a `rescue` or an `ensure` of its own. A change that does not parse is left out.
 `find` raises `ArgumentError` when the source itself does not parse.
+
+## Isolation
+
+A mutant is your code with one place wrong: a condition is negated, a number is one more, a path is `nil`.
+If the code deletes files or talks to other machines, run it in a container or on QEMU.
+
+**In a container**, run the whole task. This one has no network, and can read the repository but not write to it.
+From the root of the repository, with the `PATH` from above:
+
+```sh
+docker run --rm --network none -v "$PWD:$PWD:ro" -w "$PWD/example" -e PATH ubuntu:24.04 picorake mutation
+```
+
+The image must be of the same system as the one that built the VM, with OpenSSL and `pkill` in it. This was tried on Ubuntu 24.04, with
+the image made from the archive of Ubuntu Base 24.04.4 (`docker import`), not with the one of Docker Hub.
+
+**On QEMU**, use one that emulates a whole machine: the tests of [ESP32-S3 on QEMU](#esp32-s3-on-qemu) have the files of the flash image only.
+Whether they can reach the network was not tried. To cut the network off, take the container.
+
+`qemu-arm` and `unshare -n` are not enough. A test under `qemu-arm` deletes the real files, and `unshare -n` takes away
+the network only.
 
 ## Environments
 
@@ -151,38 +171,33 @@ A command fits in `RUBY` when it
   `pkill -KILL -f` and the directory in that path.
 
 The VM in the environment needs picotest. It needs neither this gem nor Prism.
-A container or a micro VM is a layer outside this gem. None has been tried.
+The mutants are found and judged on the host. Only the tests run in the environment.
 
-### The same tests in several environments
+The commands from here on run in `example`, with the `PATH` from above. `picorake test` needs nothing from this gem: `RUBY` is enough.
 
-This is not mutation testing, and it needs nothing from this gem: `RUBY` is enough.
+### 32-bit ARM
 
-`example/arm.rb` builds a 32-bit ARM VM. On Ubuntu:
+`example/arm.rb` builds a 32-bit ARM VM, which `qemu-arm` runs (Linux only). On Ubuntu:
 
 ```sh
 apt-get update -qq
 apt-get install -y -qq qemu-user gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
-MRUBY_CONFIG=$PWD/example/arm.rb rake -C vendor/picoruby all
+MRUBY_CONFIG=$PWD/arm.rb rake -C ../vendor/picoruby-4.1.0
 ```
 
 ```sh
-arm=$PWD/vendor/picoruby/build/mutation-arm/bin/picoruby
-for vm in "$host" "unshare -n $host" "qemu-arm $arm"; do
-  echo "== $vm"
-  RUBY="$vm" $host example/run_tests.rb
-done
+arm=$PWD/../vendor/picoruby-4.1.0/build/mutation-arm/bin/picoruby
+RUBY="qemu-arm $arm" picorake test
+RUBY="qemu-arm $arm" picorake mutation
 ```
 
-`qemu-arm` is for Linux only. `unshare -n` takes the network away, and needs root here.
+### Without the network
 
-### Mutation testing in an environment
+This needs root here:
 
 ```sh
-RUBY="qemu-arm $arm" $host -I $prism example/run_mutations.rb
-RUBY="unshare -n $host" $host -I $prism example/run_mutations.rb
+RUBY="unshare -n picoruby" picorake mutation
 ```
-
-The mutants are found and judged on the host. Only the tests run in the environment.
 
 ### ESP32-S3 on QEMU
 
@@ -195,19 +210,20 @@ flash image, boots, and gives back the output and the exit status of the script.
 picotest, so picotest goes in through two more variables (Linux x86_64):
 
 ```sh
-git clone -q https://github.com/minishibakobo/R2P2-dev-harness vendor/R2P2-dev-harness
-git -C vendor/R2P2-dev-harness checkout -q 3babfbe
-git clone -q https://github.com/minishibakobo/picoruby-selfhost vendor/picoruby-selfhost
-git -C vendor/picoruby-selfhost checkout -q 4084d74
-rake -C vendor/R2P2-dev-harness esp32:qemu:setup
+git clone -q https://github.com/minishibakobo/R2P2-dev-harness ../vendor/R2P2-dev-harness
+git -C ../vendor/R2P2-dev-harness checkout -q 3babfbe
+git clone -q https://github.com/minishibakobo/picoruby-selfhost ../vendor/picoruby-selfhost
+git -C ../vendor/picoruby-selfhost checkout -q 4084d74
+rake -C ../vendor/R2P2-dev-harness esp32:qemu:setup
 ```
 
 ```sh
-esp32="env PICO_PICOTEST=$PWD/vendor/picoruby/mrbgems/picoruby-picotest/mrblib \
-  RUBYLIB=$PWD/vendor/picoruby-selfhost/lib/pico/shim \
-  $PWD/vendor/R2P2-dev-harness/tools/esp32/qemu_vm"
-RUBY=$esp32 $host example/run_tests.rb
-RUBY=$esp32 JOBS=2 TIMEOUT=30 $host -I $prism example/run_mutations.rb
+vendor=$(cd ../vendor && pwd)
+esp32="env PICO_PICOTEST=$vendor/picoruby-4.1.0/mrbgems/picoruby-picotest/mrblib \
+  RUBYLIB=$vendor/picoruby-selfhost/lib/pico/shim \
+  $vendor/R2P2-dev-harness/tools/esp32/qemu_vm"
+RUBY=$esp32 picorake test
+RUBY=$esp32 JOBS=2 TIMEOUT=30 picorake mutation
 ```
 
 One QEMU uses two cores, and `qemu_vm` makes the others wait. The wait counts in `timeout`, so `jobs` is at most half of the cores.
