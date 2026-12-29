@@ -29,13 +29,13 @@ module PicotestHook
 
   class Superseded < StandardError; end
 
-  # What is tested together: the nearest directory above a file with a *_test.rb in its test/
+  # What is tested together: the nearest directory above a file with a *_test.rb in its test/. As picotest does, not in a directory below test/
   class Project
     attr_reader :root
 
     def self.of(path)
       dir = File.dirname(File.expand_path(path))
-      until Dir.exist?("#{dir}/test") && Dir.glob("#{dir}/test/**/*_test.rb").any?
+      until Dir.glob("#{dir}/test/*_test.rb").any?
         return if File.exist?("#{dir}/.git") || dir == File.dirname(dir)
         dir = File.dirname(dir)
       end
@@ -62,10 +62,12 @@ module PicotestHook
       tests.map { |path| "#{root}/#{File.basename(path).sub(/_test\.rb\z/, ".rb")}" }.uniq.select { |path| File.exist?(path) }
     end
 
-    def tests = Dir.glob("#{test_dir}/**/*_test.rb")
+    def tests = Dir.glob("#{test_dir}/*_test.rb")
 
-    def digest
-      paths = load_files + Dir.glob("#{test_dir}/**/*.rb") + Dir.glob("#{root}/#{CONFIG}", File::FNM_DOTMATCH)
+    # with the helpers below test/
+    def test_files = Dir.glob("#{test_dir}/**/*.rb")
+
+    def digest(paths = load_files + test_files + Dir.glob("#{root}/#{CONFIG}", File::FNM_DOTMATCH))
       Digest::SHA256.hexdigest(paths.select { |path| File.exist?(path) }.sort.map { |path| "#{path}\0#{File.binread(path)}\0" }.join)
     end
 
@@ -247,29 +249,44 @@ module PicotestHook
       known = (told["survived"] ||= [])
       found = result["mutations"].flat_map { |mutation| keyed(mutation["path"], mutation["survived"]) }
       fresh = found.reject { |mutant| known.include?(mutant["key"]) }
+      left = left_after_a_test_change(found - fresh, told)
       untried = result["mutations"].sum { |mutation| mutation["untried"] }
       late = 0 < untried && !told["untried"]
-      return if fresh.empty? && !late
+      return if fresh.empty? && left.empty? && !late
       shown = fresh.first(SHOWN_SURVIVORS)
       known.concat(shown.map { |mutant| mutant["key"] })
       told["untried"] = true if late
       [
         "picotest: all tests of #{@project.root} passed.",
-        *(survivors_text(shown, fresh.size, found.size) if shown.any?),
+        *(survivors_text(shown, left, fresh.size, found.size) if shown.any? || left.any?),
         *("#{untried} changes were not tried within the time limit (#{@project.budget}s)." if 0 < untried)
       ].join("\n")
     end
 
-    def survivors_text(shown, fresh, found)
-      rest = [("#{fresh - shown.size} more are new" if shown.size < fresh), ("#{found - fresh} more were told before" if fresh < found)].compact
+    # The survivors that a change of the tests has left, each one once: silence would look as if the new test had caught them
+    def left_after_a_test_change(survivors, told)
+      tests = @project.digest(@project.test_files)
+      changed = told["tests"] && told["tests"] != tests
+      told["tests"] = tests
+      return [] unless changed
+      again = (told["again"] ||= [])
+      left = survivors.reject { |mutant| again.include?(mutant["key"]) }.first(SHOWN_SURVIVORS)
+      again.concat(left.map { |mutant| mutant["key"] })
+      left
+    end
+
+    def survivors_text(shown, left, fresh, found)
+      before = found - fresh - left.size
+      rest = [("#{fresh - shown.size} more are new" if shown.size < fresh), ("#{before} more were told before" if 0 < before)].compact
+      list = ->(mutants) { mutants.map { |m| "- #{m["file"]}:#{m["line"]}: #{m["before"]} -> #{m["after"]}    (line: #{m["text"]})" } }
       [
-        "But no test fails when a line that differs from HEAD is broken like this:",
-        *shown.map { |m| "- #{m["file"]}:#{m["line"]}: #{m["before"]} -> #{m["after"]}    (line: #{m["text"]})" },
+        *(["But no test fails when a line that differs from HEAD is broken like this:", *list.(shown)] if shown.any?),
+        *(["The tests have changed, but still none fails with these, which were told before:", *list.(left)] if left.any?),
         *("(#{rest.join(", ")})" if rest.any?),
         "Decide for each one whether it needs a test:",
         "- If the behavior matters, add a test for it.",
         "- If the change means the same, or is not worth a test, do nothing. Do not rewrite the source to make it go away.",
-        "None of these is told again in this session."
+        shown.any? ? "A new one is told once more if a change of the tests leaves it, and not after that." : "None of these is told again in this session."
       ]
     end
 

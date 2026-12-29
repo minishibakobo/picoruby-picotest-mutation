@@ -155,6 +155,41 @@ class HookTest < Minitest::Test
     assert_told(hook(path: "test/heater_test.rb"), "heater.rb:7")
   end
 
+  def test_survivors_that_a_new_test_leaves_are_told_once_more
+    edit("heater.rb", "celsius >= @limit", "@limit <= celsius")
+    assert_told(hook, "heater.rb:7", "told once more")
+    edit("test/heater_test.rb", "hot?(50)", "hot?(51)")
+    result = hook(path: "test/heater_test.rb")
+    assert_told(result, "The tests have changed", "heater.rb:7: <= -> <", "None of these is told again")
+    refute_includes(result[:err], "told before)")
+    edit("test/heater_test.rb", "hot?(51)", "hot?(52)")
+    assert_silent(hook(path: "test/heater_test.rb"))
+    assert_equal(1, log.last["survived"])
+    edit("test/heater_test.rb", "    assert_false", "#{BOUNDARY}    assert_false")
+    assert_silent(hook(path: "test/heater_test.rb"))
+    assert_equal(0, log.last["survived"])
+  end
+
+  def test_a_test_that_inherits_from_a_load_file
+    File.write("#{@dir}/fake.rb", "class FakeHeater\n  def limit\n    40\n  end\nend\n")
+    File.write("#{@dir}/.picotest-hook.yml", "load_files: [fake.rb, heater.rb]\n")
+    edit("test/heater_test.rb", "  def setup\n", "  class Hotter < FakeHeater\n  end\n\n  def setup\n")
+    edit("test/heater_test.rb", "Heater.new(40)", "Heater.new(Hotter.new.limit)")
+    commit
+    edit("heater.rb", "celsius >= @limit", "@limit <= celsius")
+    assert_told(hook, "all tests of", "heater.rb:7: <= -> <")
+  end
+
+  def test_tests_that_picotest_does_not_find
+    FileUtils.mkdir_p("#{@dir}/test/device")
+    FileUtils.mv("#{@dir}/test/heater_test.rb", "#{@dir}/test/device/heater_test.rb")
+    edit("heater.rb", "celsius >= @limit", "celsius <= @limit")
+    assert_silent(hook)
+    assert_silent(hook(path: "test/device/heater_test.rb"))
+    assert_silent(hook(tool: "Bash"))
+    refute(Dir.exist?("#{@tmp}/state"))
+  end
+
   def test_bash
     assert_silent(hook(tool: "Bash"))
     edit("heater.rb", "celsius >= @limit", "celsius <= @limit")

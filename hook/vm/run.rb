@@ -30,6 +30,14 @@ def finish(job, result)
   File.open("#{job["tmpdir"]}/result.json", "w") { |f| f.print JSON.generate(result) }
 end
 
+# A test file can name them while it loads, as in `class BrokenBus < FakeBus`.
+# One that does not load is left to the tests: they say on which line.
+job["load_files"].each do |path|
+  load path
+rescue StandardError, ScriptError
+  nil
+end
+
 started = Time.now.to_f
 ENV["RUBY"] = "sh #{job["limited"]} #{job["timeout"]} #{vm}"
 tests = Picotest::Runner.new(job["test_dir"], tmpdir: job["tmpdir"], load_files: job["load_files"])

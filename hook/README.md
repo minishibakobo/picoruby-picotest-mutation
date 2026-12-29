@@ -43,6 +43,7 @@ When `build/repos` is deleted, the hook is gone until the next build.
 ## Which gem, and which sources
 
 From the changed file upward, the first directory with a `*_test.rb` in its `test/` is the gem. The search ends at the root of the git repository.
+When there is none, the hook does nothing. As in picotest, a `*_test.rb` in a directory below `test/`, such as `test/device/`, does not count.
 The sources that are loaded before the tests are `mrblib/**/*.rb`. Without an `mrblib/`, `test/heater_test.rb` takes `heater.rb`.
 
 If yours are elsewhere, put a `.picotest-hook.yml` in that directory. Every line is optional:
@@ -50,7 +51,7 @@ If yours are elsewhere, put a `.picotest-hook.yml` in that directory. Every line
 ```yaml
 load_files: [heater.rb]
 jobs: 3      # VMs at the same time. The default is the number of cores minus 1
-timeout: 5   # seconds for one test class
+timeout: 5   # seconds for one test class. Loading the sources and the tests to find the classes has no limit
 budget: 300  # seconds after which no more mutants are started
 ```
 
@@ -59,7 +60,7 @@ budget: 300  # seconds after which no more mutants are started
 - **The changed lines** are those of `git diff HEAD`, or all lines of a file that git does not know. Lines that are committed are not looked at any more.
   A change of a test alone runs the mutants of the source lines that are not committed yet.
 - **Edits in a row**: a new run ends the one before it, which then tells nothing.
-- **The same survivor** is told once in a session, also when its line has moved.
+- **The same survivor** is told once in a session, also when its line has moved. If a change of the tests leaves it, it is told once more.
 - **The same failure** is told up to three times in a row. After a pass or another failure, it is told again.
 - **Bash** does not say what it wrote. After each command, the gems with a `.rb` that differs in git are compared with their last run, and run when they differ.
   A command that changes a file and commits it too is missed, and so is what a background command writes later.
