@@ -8,6 +8,7 @@ It tells Claude about failures and about mutants that no test noticed. With noth
 
 - A PicoRuby 4.1.0 built with picoruby-picotest-mutation. The tests run on this VM.
 - CRuby, for the hook itself. It uses no gem. This was tried on 3.3.6 and 4.1.0.
+- `ruby` on `PATH` must be that CRuby. The `bin` of an installed PicoRuby has a `ruby` too, which is PicoRuby: with that one first, the hook does not run.
 - `git`, `timeout` and `pkill`
 
 ## Installation

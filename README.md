@@ -10,6 +10,8 @@ It has two parts, which do not call each other:
   [picoruby-prism](https://github.com/picoruby/picoruby/tree/master/mrbgems/picoruby-prism). It runs nothing.
 - `Picotest::Runner#run_mutations` runs the tests on each changed source. It does not parse Ruby.
 
+A [hook for Claude Code](#hook-for-claude-code) in `hook/` runs both in the background, on the lines that Claude changes.
+
 Each test class runs on each changed source in a VM process of its own, up to `jobs` of them at the same
 time, over [picoruby-picotest-parallel](https://github.com/minishibakobo/picoruby-picotest-parallel). Each process
 has a time limit and a temporary directory of its own.
