@@ -212,6 +212,13 @@ module MutationScenarios
     assert_equal([], find("def x\n  nil\nend"))
   end
 
+  def test_find_makes_each_statement_nil_in_a_method_with_a_rescue_or_an_ensure_too
+    assert_equal(["2|8|a|nil", "4|21|b|nil", "6|34|c|nil", "8|43|d|nil", "10|54|e|nil"],
+                 find("def x\n  a\nrescue A\n  b\nrescue B\n  c\nelse\n  d\nensure\n  e\nend"))
+    assert_equal(["2|8|a|nil"], find("def x\n  a\nensure\nend"))
+    assert_equal([], find("def x\nrescue\nend"))
+  end
+
   def test_find_counts_in_bytes
     source = "a = 'あ'\nb = 1"
     assert_equal(["2|14|1|2"], find(source))

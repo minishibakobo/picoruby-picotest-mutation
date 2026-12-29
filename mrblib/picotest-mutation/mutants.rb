@@ -46,10 +46,15 @@ module Picotest
       add(node.message_loc, after) if after && node.receiver && node.arguments && node.message_loc
     end
 
-    # each statement of a method becomes nil
+    # each statement of a method becomes nil, those of its own rescue, else and ensure too
     def statements(body)
-      return unless body.is_a?(Prism::StatementsNode)
-      body.body.each { |statement| add(statement.location, "nil") unless statement.slice == "nil" }
+      case body
+      when Prism::StatementsNode
+        body.body.each { |statement| add(statement.location, "nil") unless statement.slice == "nil" }
+      when Prism::BeginNode, Prism::RescueNode, Prism::ElseNode, Prism::EnsureNode
+        # not the class names and the variable of a rescue
+        body.compact_child_nodes.each { |child| statements(child) }
+      end
     end
 
     def add(location, after)
