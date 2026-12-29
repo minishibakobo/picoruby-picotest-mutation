@@ -154,6 +154,13 @@ The task exits with 1 while a mutant survives. The first survivor says that no t
 The last row takes the statements of the method's own `rescue`, `else` and `ensure` too. A change that does not parse is left out.
 `find` raises `ArgumentError` when the source itself does not parse.
 
+## Hook for Claude Code
+
+`hook/` has a hook that watches the tests an AI writes. Each time Claude Code changes a `.rb`, it runs the picotest of that gem in the
+background, and then the mutants of the changed lines. It wakes Claude for a failure or a survivor, and is silent otherwise.
+It comes with the `conf.gem` line above, in `build/repos/host/picoruby-picotest-mutation/hook` of PicoRuby, and is not part of the VM.
+It runs on CRuby. [hook/README.md](hook/README.md) says how to set it up.
+
 ## Isolation
 
 A mutant is your code with one place wrong: a condition is negated, a number is one more, a path is `nil`.
@@ -256,7 +263,8 @@ It says nothing about the peripherals or the speed of a board.
 
 The repository is a project of [`pico`](https://github.com/minishibakobo/picoruby-selfhost), as picoruby-picotest-parallel is.
 The tests run the finder and the runner on PicoRuby 4.1.0 and on the CRuby in `.ruby-version`.
-They need `pico` on `PATH`, and PicoRuby 4.1.0 installed as its README says. `pico.lock` has the versions of what `pico` gets.
+They need `pico` on `PATH`, and PicoRuby 4.1.0 installed as its README says. The tests of `hook/` run after them, on the VM of [Run the example](#run-the-example).
+`pico.lock` has the versions of what `pico` gets.
 
 ```sh
 bundle install

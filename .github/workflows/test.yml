@@ -38,4 +38,15 @@ jobs:
         run: |
           git clone -q --depth 1 --branch "$RUBY_BUILD_REF" https://github.com/rbenv/ruby-build "$RUNNER_TEMP/ruby-build"
           "$RUNNER_TEMP/ruby-build/bin/ruby-build" "$RUNNER_TEMP/pico/ruby-build/picoruby-$PICORUBY_VERSION" "$HOME/picoruby-$PICORUBY_VERSION"
+      # the VM of example/host.rb, with this gem in it: the tests of hook/ run on it
+      - uses: actions/cache@v5
+        id: vm
+        with:
+          path: vendor/picoruby-${{ env.PICORUBY_VERSION }}
+          key: vm-${{ env.PICORUBY_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mrblib/**', 'mrbgem.rake', 'example/host.rb') }}
+      - if: steps.vm.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p vendor
+          curl -fsSL "https://github.com/picoruby/picoruby/releases/download/$PICORUBY_VERSION/picoruby-$PICORUBY_VERSION.tar.gz" | tar xz -C vendor
+          MRUBY_CONFIG=$PWD/example/host.rb rake -C "vendor/picoruby-$PICORUBY_VERSION"
       - run: rake lint test

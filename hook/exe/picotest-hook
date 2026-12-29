@@ -1,0 +1,310 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A PostToolUse hook of Claude Code, for asyncRewake: what Claude should know goes to stderr, with exit status 2.
+require "digest"
+require "etc"
+require "fileutils"
+require "json"
+require "open3"
+require "tmpdir"
+require "yaml"
+
+# The sources and the output of the tests are UTF-8, whatever the locale says
+Encoding.default_external = Encoding::UTF_8
+
+module PicotestHook
+  HOME = File.expand_path("..", __dir__)
+  CONFIG = ".picotest-hook.yml"
+  WAKE = 2
+  # The line that vm/run.rb prints before the failures
+  MARK = "@@ picotest-hook: errors @@\n"
+  # Seconds to wait, so that edits in a row make one run
+  SETTLE = 0.3
+  POLL = 0.1
+  # How many times in a row the same failure is told
+  SAME_FAILURE_LIMIT = 3
+  SHOWN_SURVIVORS = 10
+  SHOWN_BYTES = 4000
+
+  class Superseded < StandardError; end
+
+  # What is tested together: the nearest directory above a file with a *_test.rb in its test/
+  class Project
+    attr_reader :root
+
+    def self.of(path)
+      dir = File.dirname(File.expand_path(path))
+      until Dir.exist?("#{dir}/test") && Dir.glob("#{dir}/test/**/*_test.rb").any?
+        return if File.exist?("#{dir}/.git") || dir == File.dirname(dir)
+        dir = File.dirname(dir)
+      end
+      new(File.realpath(dir))
+    end
+
+    def initialize(root)
+      @root = root
+      config = "#{root}/#{CONFIG}"
+      @config = (File.exist?(config) && YAML.safe_load_file(config)) || {}
+    end
+
+    def test_dir = "#{root}/test"
+    def jobs = @config["jobs"] || [Etc.nprocessors - 1, 1].max
+    def timeout = @config["timeout"] || 5
+    # seconds after which no more mutants are started
+    def budget = @config["budget"] || 300
+
+    # The sources to load before the tests: those of the config, or all of mrblib/, or x.rb for test/x_test.rb
+    def load_files
+      return @config["load_files"].map { |path| "#{root}/#{path}" } if @config["load_files"]
+      mrblib = Dir.glob("#{root}/mrblib/**/*.rb")
+      return mrblib if mrblib.any?
+      tests.map { |path| "#{root}/#{File.basename(path).sub(/_test\.rb\z/, ".rb")}" }.uniq.select { |path| File.exist?(path) }
+    end
+
+    def tests = Dir.glob("#{test_dir}/**/*_test.rb")
+
+    def digest
+      paths = load_files + Dir.glob("#{test_dir}/**/*.rb") + Dir.glob("#{root}/#{CONFIG}", File::FNM_DOTMATCH)
+      Digest::SHA256.hexdigest(paths.select { |path| File.exist?(path) }.sort.map { |path| "#{path}\0#{File.binread(path)}\0" }.join)
+    end
+
+    # The ranges of lines that differ from HEAD. All lines of a file that git does not know
+    def changed_ranges(path)
+      diff, _, status = Open3.capture3("git", "-C", root, "diff", "--no-ext-diff", "--no-color", "-w", "-U0", "HEAD", "--", path)
+      _, _, tracked = Open3.capture3("git", "-C", root, "cat-file", "-e", "HEAD:./#{relative(path)}")
+      return [[1, File.foreach(path).count]] unless status.success? && tracked.success?
+      diff.scan(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/).filter_map do |from, size|
+        size = (size || 1).to_i
+        [from.to_i, from.to_i + size - 1] if 0 < size
+      end
+    end
+
+    def relative(path) = path.delete_prefix("#{root}/")
+  end
+
+  # The current run of a project, and what each session has been told
+  class State
+    def initialize(project, session)
+      home = ENV["PICOTEST_HOOK_STATE"] || "#{ENV["XDG_CACHE_HOME"] || "#{Dir.home}/.cache"}/picotest-hook"
+      @dir = "#{home}/#{File.basename(project.root)}-#{Digest::SHA256.hexdigest(project.root)[0, 12]}"
+      FileUtils.mkdir_p(@dir)
+      @token = "#{Process.pid}-#{Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)}"
+      @told_path = "#{@dir}/told-#{session.gsub(/[^\w-]/, "_")}.json"
+    end
+
+    # Makes this run the latest one. false when a run of the same content is over or still going
+    def claim(digest)
+      locked do
+        run = read(run_path)
+        next false if run["digest"] == digest && (run["finished"] || alive?(run["pid"]))
+        write(run_path, { "token" => @token, "digest" => digest, "pid" => Process.pid, "finished" => false })
+        true
+      end
+    end
+
+    def latest? = read(run_path)["token"] == @token
+
+    # Ends the run and changes what was told, unless a newer run has started
+    def finish
+      locked do
+        run = read(run_path)
+        raise Superseded unless run["token"] == @token
+        told = read(@told_path)
+        result = yield told
+        write(@told_path, told)
+        write(run_path, run.merge("finished" => true))
+        result
+      end
+    end
+
+    def log(**entry)
+      File.write("#{@dir}/log.jsonl", "#{JSON.generate(time: Time.now.strftime("%F %T"), **entry)}\n", mode: "a")
+    end
+
+    private
+
+    def run_path = "#{@dir}/run.json"
+
+    def locked
+      File.open("#{@dir}/lock", File::RDWR | File::CREAT) do |file|
+        file.flock(File::LOCK_EX)
+        yield
+      end
+    end
+
+    def read(path) = File.exist?(path) ? JSON.parse(File.read(path)) : {}
+
+    def write(path, value)
+      File.write("#{path}.new", JSON.generate(value))
+      File.rename("#{path}.new", path)
+    end
+
+    def alive?(pid)
+      Process.kill(0, pid)
+      true
+    rescue Errno::ESRCH
+      false
+    end
+  end
+
+  # One run of one project. Returns the message for Claude, or nil
+  class Run
+    def initialize(project, session)
+      @project = project
+      @state = State.new(project, session)
+      @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def call
+      return unless @state.claim(@project.digest)
+      sleep SETTLE
+      raise Superseded unless @state.latest?
+      result = run_vm
+      message = @state.finish { |told| result["passed"] ? survivors(result, told) : failure(result, told) }
+      log(result["passed"] ? "passed" : "failed", told: !message.nil?, **counts(result))
+      message
+    rescue Superseded
+      log("superseded")
+      nil
+    end
+
+    private
+
+    def log(result, **more)
+      @state.log(result: result, seconds: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started).round(2), **more)
+    end
+
+    def counts(result)
+      mutations = result["mutations"].to_a
+      { test_seconds: result["test_seconds"] }.merge(
+        %w[mutants detected timed_out survived untried].to_h { |key| [key.to_sym, mutations.sum { |m| m[key].is_a?(Array) ? m[key].size : m[key].to_i }] }
+      )
+    end
+
+    def run_vm
+      dir = Dir.mktmpdir
+      File.write("#{dir}/job.json", JSON.generate(
+        test_dir: @project.test_dir, load_files: @project.load_files, tmpdir: dir, jobs: @project.jobs,
+        timeout: @project.timeout, budget: @project.budget, limited: "#{HOME}/vm/limited.sh",
+        targets: @project.load_files.to_h { |path| [path, @project.changed_ranges(path)] }.reject { |_, ranges| ranges.empty? }
+      ))
+      pid = start(dir)
+      until Process.wait(pid, Process::WNOHANG)
+        raise Superseded unless @state.latest?
+        sleep POLL
+      end
+      pid = nil
+      output = File.read("#{dir}/output").scrub
+      result = File.exist?("#{dir}/result.json") ? JSON.parse(File.read("#{dir}/result.json")) : { "passed" => false }
+      return result if result["passed"]
+      result.merge("report" => output[/#{MARK}(.+)/m, 1] || "The test runner ended without a result.\n#{output}")
+    rescue Superseded
+      raise
+    rescue StandardError => e
+      # silence would look like a pass
+      { "passed" => false, "report" => "picotest-hook itself failed. #{e.class}: #{e.message}" }
+    ensure
+      stop(pid, dir) if pid
+      FileUtils.rm_rf(dir) if dir
+    end
+
+    def start(dir)
+      vm = ENV["PICOTEST_HOOK_VM"] || "picoruby"
+      spawn({ "RUBY" => vm }, vm, "#{HOME}/vm/run.rb", "#{dir}/job.json",
+            chdir: @project.root, pgroup: true, in: File::NULL, %i[out err] => "#{dir}/output")
+    rescue Errno::ENOENT
+      # told as a run without a result
+      File.write("#{dir}/output", "There is no PicoRuby VM at #{vm}. Check PATH or PICOTEST_HOOK_VM.")
+      spawn("false", pgroup: true)
+    end
+
+    # `timeout` makes a process group of its own, so the rest is found by the name of dir
+    def stop(pid, dir)
+      Process.kill(:KILL, -pid)
+      Process.wait(pid)
+      system("pkill", "-KILL", "-f", "#{dir}/")
+    end
+
+    def failure(result, told)
+      # without the colors, and without the way to a file that is deleted by now
+      report = result["report"].gsub(/\e\[\d*m/, "").gsub(/ See \S+ for details\.$/, "").gsub(/\A\n+|\s+\z/, "")
+      # the temporary directory has another name in each run
+      key = Digest::SHA256.hexdigest(report.gsub(%r{/\S*?/d\d{8}-\S+?/}, ""))
+      count = told.dig("failure", "key") == key ? told["failure"]["count"] + 1 : 1
+      told["failure"] = { "key" => key, "count" => count }
+      return if SAME_FAILURE_LIMIT < count
+      report = "...\n#{report.byteslice(-SHOWN_BYTES, SHOWN_BYTES).scrub("")}" if SHOWN_BYTES < report.bytesize
+      [
+        "picotest: the tests of #{@project.root} failed#{" (the same failure, time #{count})" if 1 < count}.",
+        report,
+        *("This failure is not told again while it stays the same." if count == SAME_FAILURE_LIMIT)
+      ].join("\n")
+    end
+
+    def survivors(result, told)
+      told.delete("failure")
+      known = (told["survived"] ||= [])
+      found = result["mutations"].flat_map { |mutation| keyed(mutation["path"], mutation["survived"]) }
+      fresh = found.reject { |mutant| known.include?(mutant["key"]) }
+      untried = result["mutations"].sum { |mutation| mutation["untried"] }
+      late = 0 < untried && !told["untried"]
+      return if fresh.empty? && !late
+      shown = fresh.first(SHOWN_SURVIVORS)
+      known.concat(shown.map { |mutant| mutant["key"] })
+      told["untried"] = true if late
+      [
+        "picotest: all tests of #{@project.root} passed.",
+        *(survivors_text(shown, fresh.size, found.size) if shown.any?),
+        *("#{untried} changes were not tried within the time limit (#{@project.budget}s)." if 0 < untried)
+      ].join("\n")
+    end
+
+    def survivors_text(shown, fresh, found)
+      rest = [("#{fresh - shown.size} more are new" if shown.size < fresh), ("#{found - fresh} more were told before" if fresh < found)].compact
+      [
+        "But no test fails when a line that differs from HEAD is broken like this:",
+        *shown.map { |m| "- #{m["file"]}:#{m["line"]}: #{m["before"]} -> #{m["after"]}    (line: #{m["text"]})" },
+        *("(#{rest.join(", ")})" if rest.any?),
+        "Decide for each one whether it needs a test:",
+        "- If the behavior matters, add a test for it.",
+        "- If the change means the same, or is not worth a test, do nothing. Do not rewrite the source to make it go away.",
+        "None of these is told again in this session."
+      ]
+    end
+
+    # Edits above move the line number, so a mutant is known by the text of its line and which of the same lines it is
+    def keyed(path, mutants)
+      lines = File.readlines(path, chomp: true).map(&:strip)
+      file = @project.relative(path)
+      mutants.map do |mutant|
+        text = lines[mutant["line"] - 1].to_s
+        nth = lines.first(mutant["line"]).count(text)
+        mutant.merge("file" => file, "text" => text, "key" => [file, text, nth, mutant["column"], mutant["before"], mutant["after"]].join("\0"))
+      end
+    end
+  end
+
+  # The .rb files that the tool changed. Bash does not say, so all that differ in git
+  def self.edited(input)
+    return [input.dig("tool_input", "file_path")].compact.grep(/\.rb\z/) unless input["tool_name"] == "Bash"
+    [input["cwd"], ENV["CLAUDE_PROJECT_DIR"]].compact.filter_map { |dir|
+      top, status = Open3.capture2("git", "-C", dir, "rev-parse", "--show-toplevel", err: File::NULL)
+      top.chomp if status.success?
+    }.uniq.flat_map { |top|
+      Open3.capture2("git", "-C", top, "status", "--porcelain", "-z", "-uall", "--no-renames").first.split("\0").map { |line| "#{top}/#{line[3..]}" }
+    }.grep(/\.rb\z/)
+  end
+
+  def self.main
+    %w[TERM INT HUP].each { |signal| trap(signal) { exit 1 } }
+    input = JSON.parse($stdin.read)
+    projects = edited(input).filter_map { |path| Project.of(path) }.uniq(&:root)
+    messages = projects.filter_map { |project| Run.new(project, input["session_id"].to_s).call }
+    return if messages.empty?
+    warn messages.join("\n\n")
+    exit WAKE
+  end
+end
+
+PicotestHook.main if $PROGRAM_NAME == __FILE__
