@@ -78,19 +78,21 @@ module Picotest
         ready = IO.select(running.map { |job| job[:io] }, nil, nil, 1)
         running.each { |job| mutation_kill(job) if @mutation_timeout + KILL_WAIT < Time.now.to_f - job[:started] }
         next if ready.nil?
-        io = ready[0][0]
-        job = running.find { |candidate| candidate[:io] == io }
-        begin
-          job[:output] << io.sysread(4096)
-          # a mutant can print without end; the result is in the last lines
-          job[:output] = job[:output].byteslice(-OUTPUT_KEPT, OUTPUT_KEPT) if OUTPUT_KEPT * 2 < job[:output].bytesize
-        rescue EOFError
-          running.delete(job)
-          job[:io].close
-          job[:status] = $?.is_a?(Integer) ? $? : $?.exitstatus
-          job[:error].close
-          job[:seconds] = Time.now.to_f - job[:started]
-          yield job
+        # all of them: the first one alone could be a mutant that prints without end, and the others would wait until their time is over
+        ready[0].each do |io|
+          job = running.find { |candidate| candidate[:io] == io }
+          begin
+            job[:output] << io.sysread(4096)
+            # a mutant can print without end; the result is in the last lines
+            job[:output] = job[:output].byteslice(-OUTPUT_KEPT, OUTPUT_KEPT) if OUTPUT_KEPT * 2 < job[:output].bytesize
+          rescue EOFError
+            running.delete(job)
+            job[:io].close
+            job[:status] = $?.is_a?(Integer) ? $? : $?.exitstatus
+            job[:error].close
+            job[:seconds] = Time.now.to_f - job[:started]
+            yield job
+          end
         end
       end
     ensure

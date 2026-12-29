@@ -95,13 +95,14 @@ module MutationScenarios
     assert_true(output.include?("Mutants: 1, detected: 0, timed out: 1, survived: 0"))
   end
 
-  def test_a_mutant_that_prints_without_end_runs_out_of_time
+  def test_a_mutant_that_prints_without_end_runs_out_of_time_and_does_not_hold_up_the_others
     source = "class Counter\n  def print_all(n)\n    while 0 < n\n      puts 'x' * 1000\n      n = n - 1\n    end\n    n\n  end\nend\n"
     write("source.rb", source)
     write_test("Print", "def test_print\n    assert_equal(0, Counter.new.print_all(3000))\n  end\n")
-    output = run_mutations([mutant("-", "+", source: source), mutant("1000", "1001", source: source)], timeout: 1)
+    quiet = %w[1001 1002 1003].map { |after| mutant("1000", after, source: source) }
+    output = run_mutations([mutant("-", "+", source: source)] + quiet, jobs: 4, timeout: 3)
 
-    assert_true(output.include?("Mutants: 2, detected: 0, timed out: 1, survived: 1"))
+    assert_true(output.include?("Mutants: 4, detected: 0, timed out: 1, survived: 3"))
   end
 
   def test_a_mutant_that_breaks_the_script_is_detected
